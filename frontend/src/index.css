@@ -1,3 +1,56 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* ==========================
+   GLOBAL STYLING
+========================== */
+
+body {
+    @apply bg-primary text-light font-sans antialiased;
+    background: linear-gradient(135deg, #011425 0%, #1F4959 60%, #5C7C89 100%);
+    min-height: 100vh;
+}
+
+/* Smooth scroll */
+html {
+    scroll-behavior: smooth;
+}
+
+/* Selection color */
+::selection {
+    background-color: #5C7C89;
+    color: #ffffff;
+}
+
+/* Buttons smooth */
+button {
+    @apply transition-all duration-300 ease-smooth;
+}
+
+/* Inputs clean styling */
+input,
+select,
+textarea {
+    @apply bg-dark text-light rounded-lg px-4 py-2 outline-none transition-all duration-300;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    @apply ring-2 ring-accent;
+}
+
+/* Scrollbar styling (modern look) */
+::-webkit-scrollbar {
+    width: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: #011425;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #5C7C89;
+    border-radius: 10px;
+}

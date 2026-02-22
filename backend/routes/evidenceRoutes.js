@@ -26,16 +26,18 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 /* ==========================
-   UPLOAD
+   UPLOAD (Public + Officers + Admin)
 ========================== */
 router.post(
     "/upload",
     authMiddleware,
-    roleMiddleware(["admin", "officer"]),
     upload.single("file"),
     async (req, res) => {
         try {
             const { title, description } = req.body;
+
+            if (!req.file)
+                return res.status(400).json({ message: "File required" });
 
             const fileBuffer = fs.readFileSync(req.file.path);
 
@@ -51,16 +53,17 @@ router.post(
                 fileType: req.file.mimetype,
                 fileHash: hash,
                 uploadedBy: req.user.id,
+                status: "draft",
                 custodyLogs: [
                     {
                         action: "Uploaded",
                         user: req.user.id,
-                        timestamp: new Date(),
                     },
                 ],
             });
 
             res.status(201).json({ message: "Uploaded", evidence });
+
         } catch (error) {
             res.status(500).json({ message: error.message });
         }
@@ -68,23 +71,160 @@ router.post(
 );
 
 /* ==========================
-   GET ALL
+   GET ALL (Lawyers see only approved)
 ========================== */
 router.get(
     "/",
     authMiddleware,
-    roleMiddleware(["admin", "officer", "lawyer"]),
     async (req, res) => {
-        const evidences = await Evidence.find()
-            .populate("uploadedBy", "name role")
-            .populate("custodyLogs.user", "name role");
+        try {
+            let evidences;
 
-        res.json({ evidences });
+            if (req.user.role === "lawyer") {
+                evidences = await Evidence.find({ status: "approved" });
+            } else {
+                evidences = await Evidence.find();
+            }
+
+            res.json({ evidences });
+
+        } catch (error) {
+            res.status(500).json({ message: error.message });
+        }
     }
 );
 
 /* ==========================
-   DOWNLOAD (PROPER FORMAT FIX)
+   SUBMIT FOR REVIEW (Officer Only)
+========================== */
+router.post(
+    "/:id/submit",
+    authMiddleware,
+    roleMiddleware(["officer"]),
+    async (req, res) => {
+        try {
+            const evidence = await Evidence.findById(req.params.id);
+
+            if (!evidence)
+                return res.status(404).json({ message: "Evidence not found" });
+
+            if (evidence.isLocked)
+                return res.status(400).json({ message: "Evidence locked" });
+
+            evidence.status = "submitted";
+
+            evidence.custodyLogs.push({
+                action: "Submitted for Officer Review",
+                user: req.user.id
+            });
+
+            await evidence.save();
+
+            res.json({ message: "Submitted successfully" });
+
+        } catch (error) {
+            res.status(500).json({ message: error.message });
+        }
+    }
+);
+
+/* ==========================
+   OFFICER APPROVE (Multi-Signature)
+========================== */
+router.post(
+    "/:id/approve",
+    authMiddleware,
+    roleMiddleware(["officer"]),
+    async (req, res) => {
+        try {
+            const evidence = await Evidence.findById(req.params.id);
+
+            if (!evidence)
+                return res.status(404).json({ message: "Evidence not found" });
+
+            if (evidence.status !== "submitted")
+                return res.status(400).json({ message: "Not in submitted state" });
+
+            // Prevent duplicate approval
+            const alreadyApproved = evidence.approvals.some(
+                (a) => a.approvedBy.toString() === req.user.id
+            );
+
+            if (alreadyApproved)
+                return res.status(400).json({ message: "Already approved" });
+
+            evidence.approvals.push({
+                approvedBy: req.user.id,
+                role: "officer"
+            });
+
+            evidence.custodyLogs.push({
+                action: "Approved by Officer",
+                user: req.user.id
+            });
+
+            // Check if required approvals reached
+            if (evidence.approvals.length >= evidence.requiredApprovals) {
+                evidence.status = "approved";
+                evidence.isLocked = true;
+                evidence.finalizedAt = new Date();
+
+                // Mock Blockchain Trigger
+                evidence.blockchainHash = "BLOCKCHAIN_" + evidence.fileHash;
+                evidence.blockchainTxHash = "TX_" + Date.now();
+
+                evidence.custodyLogs.push({
+                    action: "Finalized & Locked (Multi-Officer Approved)",
+                    user: req.user.id
+                });
+            }
+
+            await evidence.save();
+
+            res.json({ message: "Approval recorded", evidence });
+
+        } catch (error) {
+            res.status(500).json({ message: error.message });
+        }
+    }
+);
+
+/* ==========================
+   OFFICER REJECT
+========================== */
+router.post(
+    "/:id/reject",
+    authMiddleware,
+    roleMiddleware(["officer"]),
+    async (req, res) => {
+        try {
+            const { reason } = req.body;
+
+            const evidence = await Evidence.findById(req.params.id);
+
+            if (!evidence)
+                return res.status(404).json({ message: "Not found" });
+
+            evidence.status = "rejected";
+            evidence.rejectionReason = reason || "No reason provided";
+
+            evidence.custodyLogs.push({
+                action: "Rejected by Officer",
+                user: req.user.id
+            });
+
+            await evidence.save();
+
+            res.json({ message: "Evidence rejected" });
+
+        } catch (error) {
+            res.status(500).json({ message: error.message });
+        }
+    }
+);
+
+/* ==========================
+   DOWNLOAD
 ========================== */
 router.get(
     "/:id/download",
@@ -94,22 +234,18 @@ router.get(
         try {
             const evidence = await Evidence.findById(req.params.id);
 
-            if (!evidence) {
+            if (!evidence)
                 return res.status(404).json({ message: "Evidence not found" });
-            }
+
+            const filePath = path.join(__dirname, "..", evidence.fileUrl);
 
             evidence.custodyLogs.push({
                 action: "Downloaded",
-                user: req.user.id,
-                timestamp: new Date(),
+                user: req.user.id
             });
 
             await evidence.save();
 
-            // Proper absolute path fix
-            const filePath = path.join(__dirname, "..", evidence.fileUrl);
-
-            // Let Express auto-handle MIME & extension
             res.sendFile(filePath);
 
         } catch (error) {
@@ -119,50 +255,7 @@ router.get(
 );
 
 /* ==========================
-   REPORT
-========================== */
-router.get(
-    "/:id/report",
-    authMiddleware,
-    roleMiddleware(["admin", "officer", "lawyer"]),
-    async (req, res) => {
-        const evidence = await Evidence.findById(req.params.id)
-            .populate("uploadedBy", "name role")
-            .populate("custodyLogs.user", "name role");
-
-        const doc = new PDFDocument();
-        const filename = `TruthChain_Report_${evidence._id}.pdf`;
-
-        res.setHeader("Content-Type", "application/pdf");
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-
-        doc.pipe(res);
-
-        doc.fontSize(18).text("TRUTHCHAIN COURT REPORT", { align: "center" });
-        doc.moveDown();
-
-        doc.text(`Evidence ID: ${evidence._id}`);
-        doc.text(`Title: ${evidence.title}`);
-        doc.text(`Description: ${evidence.description}`);
-        doc.moveDown();
-
-        doc.text("File Hash:");
-        doc.fontSize(10).text(evidence.fileHash);
-        doc.moveDown();
-
-        doc.text("Chain of Custody:");
-        evidence.custodyLogs.forEach((log, index) => {
-            doc.text(
-                `${index + 1}. ${log.action} - ${log.user?.name} - ${log.timestamp}`
-            );
-        });
-
-        doc.end();
-    }
-);
-
-/* ==========================
-   DELETE
+   DELETE (Admin Only, If Not Locked)
 ========================== */
 router.delete(
     "/:id",
@@ -172,17 +265,18 @@ router.delete(
         try {
             const evidence = await Evidence.findById(req.params.id);
 
-            if (!evidence) {
+            if (!evidence)
                 return res.status(404).json({ message: "Evidence not found" });
-            }
+
+            if (evidence.isLocked)
+                return res.status(400).json({
+                    message: "Locked evidence cannot be deleted"
+                });
 
             const filePath = path.join(__dirname, "..", evidence.fileUrl);
 
-            // Check if file exists before deleting
             if (fs.existsSync(filePath)) {
                 fs.unlinkSync(filePath);
-            } else {
-                console.log("File already deleted from uploads folder.");
             }
 
             await evidence.deleteOne();

@@ -1,244 +1,201 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useContext } from "react";
+import { useNavigate } from "react-router-dom";
+import { motion } from "framer-motion";
+import { AuthContext } from "../context/AuthContext";
 import API from "../api/api";
 
 function Dashboard() {
-    const [user, setUser] = useState(null);
+    const { user, logout } = useContext(AuthContext);
+    const navigate = useNavigate();
+
     const [evidences, setEvidences] = useState([]);
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
     const [file, setFile] = useState(null);
 
     useEffect(() => {
-        const storedUser = JSON.parse(localStorage.getItem("user"));
-        setUser(storedUser);
         fetchEvidences();
     }, []);
 
     const fetchEvidences = async () => {
-        try {
-            const { data } = await API.get("/evidence");
-            setEvidences(data.evidences);
-        } catch (error) {
-            console.log(error);
-        }
+        const { data } = await API.get("/evidence");
+        setEvidences(data.evidences);
     };
 
     const handleLogout = () => {
-        localStorage.clear();
-        window.location.reload();
-    };
-
-    const handleDelete = async (id) => {
-        try {
-            await API.delete(`/evidence/${id}`);
-            fetchEvidences();
-        } catch (error) {
-            alert(error.response?.data?.message);
-        }
+        logout();
+        navigate("/");
     };
 
     const handleUpload = async (e) => {
         e.preventDefault();
-
-        if (!file) {
-            alert("Please select a file");
-            return;
-        }
 
         const formData = new FormData();
         formData.append("title", title);
         formData.append("description", description);
         formData.append("file", file);
 
-        try {
-            await API.post("/evidence/upload", formData, {
-                headers: { "Content-Type": "multipart/form-data" },
-            });
-
-            alert("Evidence uploaded successfully!");
-            setTitle("");
-            setDescription("");
-            setFile(null);
-            fetchEvidences();
-        } catch (error) {
-            alert(error.response?.data?.message);
-        }
+        await API.post("/evidence/upload", formData);
+        setTitle("");
+        setDescription("");
+        setFile(null);
+        fetchEvidences();
     };
 
-    /* ✅ FIXED DOWNLOAD FUNCTION */
-    const handleDownload = async (id) => {
-        try {
-            const response = await API.get(`/evidence/${id}/download`, {
-                responseType: "blob",
-            });
-
-            const disposition = response.headers["content-disposition"];
-            let filename = "file";
-
-            if (disposition && disposition.includes("filename=")) {
-                filename = disposition.split("filename=")[1].replace(/"/g, "");
-            }
-
-            const url = window.URL.createObjectURL(new Blob([response.data]));
-            const link = document.createElement("a");
-            link.href = url;
-            link.setAttribute("download", filename);
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-        } catch (error) {
-            alert("Download failed");
-        }
+    const handleApprove = async (id) => {
+        await API.post(`/evidence/${id}/approve`);
+        fetchEvidences();
     };
 
-    /* ✅ FIXED REPORT FUNCTION */
-    const handleReport = async (id) => {
-        try {
-            const response = await API.get(`/evidence/${id}/report`, {
-                responseType: "blob",
-            });
-
-            const disposition = response.headers["content-disposition"];
-            let filename = "TruthChain_Report.pdf";
-
-            if (disposition && disposition.includes("filename=")) {
-                filename = disposition.split("filename=")[1].replace(/"/g, "");
-            }
-
-            const url = window.URL.createObjectURL(new Blob([response.data]));
-            const link = document.createElement("a");
-            link.href = url;
-            link.setAttribute("download", filename);
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-        } catch (error) {
-            alert("Report generation failed");
-        }
+    const handleReject = async (id) => {
+        const reason = prompt("Enter rejection reason:");
+        await API.post(`/evidence/${id}/reject`, { reason });
+        fetchEvidences();
     };
 
     if (!user) return null;
 
     return (
-        <div className="min-h-screen bg-gray-900 text-white p-6">
+        <div className="min-h-screen flex bg-primary text-light">
 
-            {/* Header */}
-            <div className="flex justify-between items-center mb-8">
-                <div>
-                    <h1 className="text-2xl font-bold">TruthChain Dashboard</h1>
-                    <p className="text-gray-400">Welcome, {user.name}</p>
-                </div>
+            {/* Sidebar */}
+            <div className="w-64 bg-dark p-6 shadow-soft">
+                <h2 className="text-2xl font-bold mb-8">TruthChain</h2>
 
-                <div className="flex items-center gap-4">
-                    <span className="bg-green-600 px-4 py-2 rounded-full text-sm font-semibold">
+                <div className="space-y-4">
+                    <div className="text-sm text-gray-400">
+                        Logged in as
+                    </div>
+                    <div className="font-semibold">
+                        {user.name}
+                    </div>
+                    <div className="bg-accent text-white px-3 py-1 rounded-full text-xs w-fit">
                         {user.role.toUpperCase()}
-                    </span>
+                    </div>
 
                     <button
                         onClick={handleLogout}
-                        className="bg-red-500 hover:bg-red-600 px-4 py-2 rounded"
+                        className="mt-6 bg-deep hover:bg-accent w-full py-2 rounded-lg transition"
                     >
                         Logout
                     </button>
                 </div>
             </div>
 
-            {/* Upload Section */}
-            {(user.role === "admin" || user.role === "officer") && (
-                <div className="bg-gray-800 p-6 rounded-xl shadow mb-8">
-                    <h2 className="text-xl font-semibold mb-4">
-                        Upload Evidence
-                    </h2>
+            {/* Main Content */}
+            <div className="flex-1 p-8">
 
-                    <form onSubmit={handleUpload} className="space-y-4">
+                <motion.h1
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    className="text-3xl font-bold mb-8"
+                >
+                    Dashboard
+                </motion.h1>
+
+                {/* Upload Section */}
+                {(user.role === "admin" || user.role === "officer" || user.role === "user") && (
+                    <form onSubmit={handleUpload} className="bg-dark/70 p-6 rounded-2xl shadow-soft mb-8 space-y-4">
+                        <h3 className="text-xl font-semibold mb-4">Upload Evidence</h3>
+
                         <input
                             type="text"
                             placeholder="Title"
-                            className="w-full p-3 rounded bg-gray-700 text-white"
                             value={title}
                             onChange={(e) => setTitle(e.target.value)}
+                            required
                         />
 
                         <textarea
                             placeholder="Description"
-                            className="w-full p-3 rounded bg-gray-700 text-white"
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
+                            required
                         />
 
                         <input
                             type="file"
-                            className="w-full p-3 rounded bg-gray-700 text-white"
                             onChange={(e) => setFile(e.target.files[0])}
+                            required
                         />
 
-                        <button
-                            type="submit"
-                            className="bg-green-500 hover:bg-green-600 px-4 py-2 rounded"
-                        >
+                        <button className="bg-deep hover:bg-accent px-6 py-2 rounded-xl shadow-glow">
                             Upload
                         </button>
                     </form>
-                </div>
-            )}
-
-            {/* Evidence Table */}
-            <div className="bg-gray-800 p-6 rounded-xl shadow">
-                <h2 className="text-xl font-semibold mb-4">
-                    Evidence Records
-                </h2>
-
-                {evidences.length === 0 ? (
-                    <p className="text-gray-400">No evidence uploaded yet.</p>
-                ) : (
-                    <table className="w-full text-left">
-                        <thead>
-                            <tr className="border-b border-gray-700">
-                                <th className="p-2">Title</th>
-                                <th className="p-2">Uploader</th>
-                                <th className="p-2">Created</th>
-                                <th className="p-2">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {evidences.map((ev) => (
-                                <tr key={ev._id} className="border-b border-gray-700">
-                                    <td className="p-2">{ev.title}</td>
-                                    <td className="p-2">{ev.uploadedBy?.name}</td>
-                                    <td className="p-2">
-                                        {new Date(ev.createdAt).toLocaleString()}
-                                    </td>
-                                    <td className="p-2 flex gap-2">
-
-                                        <button
-                                            onClick={() => handleDownload(ev._id)}
-                                            className="bg-blue-500 px-3 py-1 rounded text-sm"
-                                        >
-                                            Download
-                                        </button>
-
-                                        <button
-                                            onClick={() => handleReport(ev._id)}
-                                            className="bg-purple-500 px-3 py-1 rounded text-sm"
-                                        >
-                                            Report
-                                        </button>
-
-                                        {user.role === "admin" && (
-                                            <button
-                                                onClick={() => handleDelete(ev._id)}
-                                                className="bg-red-500 px-3 py-1 rounded text-sm"
-                                            >
-                                                Delete
-                                            </button>
-                                        )}
-
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
                 )}
+
+                {/* Evidence List */}
+                <div className="grid md:grid-cols-2 gap-6">
+                    {evidences.map((ev) => (
+                        <motion.div
+                            key={ev._id}
+                            initial={{ opacity: 0, y: 20 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            className="bg-dark/60 p-6 rounded-2xl shadow-soft backdrop-blur-sm"
+                        >
+                            <h3 className="text-lg font-semibold mb-2">{ev.title}</h3>
+
+                            <p className="text-sm text-gray-400 mb-3">
+                                Status:{" "}
+                                <span className="text-accent font-semibold">
+                                    {ev.status}
+                                </span>
+                            </p>
+
+                            <div className="flex gap-2 flex-wrap">
+                                <button
+                                    onClick={() =>
+                                        window.open(
+                                            `http://localhost:5000/${ev.fileUrl}`,
+                                            "_blank"
+                                        )
+                                    }
+                                    className="bg-deep px-3 py-1 rounded"
+                                >
+                                    Download
+                                </button>
+
+                                <button
+                                    onClick={() =>
+                                        API.get(`/evidence/${ev._id}/report`, {
+                                            responseType: "blob",
+                                        }).then((res) => {
+                                            const url = window.URL.createObjectURL(
+                                                new Blob([res.data])
+                                            );
+                                            const link = document.createElement("a");
+                                            link.href = url;
+                                            link.download = "TruthChain_Report.pdf";
+                                            link.click();
+                                        })
+                                    }
+                                    className="bg-accent px-3 py-1 rounded"
+                                >
+                                    Report
+                                </button>
+
+                                {user.role === "officer" && ev.status === "submitted" && (
+                                    <>
+                                        <button
+                                            onClick={() => handleApprove(ev._id)}
+                                            className="bg-green-600 px-3 py-1 rounded"
+                                        >
+                                            Approve
+                                        </button>
+
+                                        <button
+                                            onClick={() => handleReject(ev._id)}
+                                            className="bg-red-600 px-3 py-1 rounded"
+                                        >
+                                            Reject
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                        </motion.div>
+                    ))}
+                </div>
             </div>
         </div>
     );
