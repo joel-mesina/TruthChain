@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const PDFDocument = require("pdfkit");
+const { detectAIModification, generatePerceptualHash, compareHashes } = require("../services/aiDetection");
 
 const Evidence = require("../models/Evidence");
 const authMiddleware = require("../middleware/authMiddleware");
@@ -19,11 +20,18 @@ const storage = multer.diskStorage({
         cb(null, "uploads/");
     },
     filename: function (req, file, cb) {
+        const ext = path.extname(file.originalname);
         cb(null, Date.now() + "-" + file.originalname);
     },
 });
 
-const upload = multer({ storage });
+const upload = multer({ 
+    storage,
+    fileFilter: (req, file, cb) => {
+        cb(null, true);
+    },
+    preservePath: true
+});
 
 /* ==========================
    UPLOAD
@@ -36,13 +44,50 @@ router.post(
     async (req, res) => {
         try {
             const { title, description } = req.body;
-
             const fileBuffer = fs.readFileSync(req.file.path);
+            const hash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
 
-            const hash = crypto
-                .createHash("sha256")
-                .update(fileBuffer)
-                .digest("hex");
+            // AI Detection
+            const aiResult = await detectAIModification(req.file.path);
+            const perceptualHash = await generatePerceptualHash(req.file.path);
+
+            // Check for duplicates and screenshots
+            const existingEvidences = await Evidence.find({ perceptualHash: { $exists: true } });
+            let similarOriginal = null;
+            let isDuplicate = false;
+            let isScreenshot = false;
+            
+            for (const existing of existingEvidences) {
+                const similarity = compareHashes(perceptualHash, existing.perceptualHash);
+                if (similarity > 95) {
+                    isDuplicate = true;
+                    similarOriginal = existing;
+                    break;
+                } else if (similarity > 85) {
+                    isScreenshot = true;
+                    similarOriginal = existing;
+                    break;
+                }
+            }
+
+            let finalStatus = aiResult.contentStatus;
+            let originalRef = null;
+
+            if (isDuplicate) {
+                finalStatus = "Duplicate of Original";
+                originalRef = similarOriginal._id;
+            } else if (isScreenshot) {
+                finalStatus = "Screenshot of Original";
+                originalRef = similarOriginal._id;
+            } else if (similarOriginal && aiResult.contentStatus === "Masked/Morphed/Fake") {
+                fs.unlinkSync(req.file.path);
+                return res.status(400).json({
+                    message: "Rejected: This is manipulated content. Original already locked.",
+                    contentStatus: "Masked/Morphed/Fake",
+                    originalId: similarOriginal._id,
+                    confidence: aiResult.verificationConfidence
+                });
+            }
 
             const evidence = await Evidence.create({
                 title,
@@ -50,6 +95,15 @@ router.post(
                 fileUrl: req.file.path,
                 fileType: req.file.mimetype,
                 fileHash: hash,
+                perceptualHash,
+                contentStatus: finalStatus,
+                modificationType: aiResult.modificationType,
+                deviceInfo: aiResult.deviceInfo,
+                verificationConfidence: aiResult.verificationConfidence,
+                originalReference: originalRef,
+                isAIModified: aiResult.isAIModified,
+                aiConfidence: aiResult.confidence,
+                isOriginalLocked: finalStatus === "Original" || finalStatus === "Original with enhancements",
                 uploadedBy: req.user.id,
                 custodyLogs: [
                     {
@@ -60,7 +114,11 @@ router.post(
                 ],
             });
 
-            res.status(201).json({ message: "Uploaded", evidence });
+            res.status(201).json({ 
+                message: `Uploaded: ${finalStatus}`,
+                evidence,
+                verification: aiResult.verificationConfidence
+            });
         } catch (error) {
             res.status(500).json({ message: error.message });
         }
@@ -109,7 +167,10 @@ router.get(
             // Proper absolute path fix
             const filePath = path.join(__dirname, "..", evidence.fileUrl);
 
-            // Let Express auto-handle MIME & extension
+            // Set proper content type
+            res.setHeader('Content-Type', evidence.fileType);
+            res.setHeader('Content-Disposition', `attachment; filename="${path.basename(evidence.fileUrl)}"`);
+            
             res.sendFile(filePath);
 
         } catch (error) {

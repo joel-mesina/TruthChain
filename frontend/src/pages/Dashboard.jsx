@@ -10,8 +10,10 @@ function Dashboard() {
 
     useEffect(() => {
         const storedUser = JSON.parse(localStorage.getItem("user"));
-        setUser(storedUser);
-        fetchEvidences();
+        if (storedUser) {
+            setUser(storedUser);
+            fetchEvidences();
+        }
     }, []);
 
     const fetchEvidences = async () => {
@@ -79,13 +81,16 @@ function Dashboard() {
                 filename = disposition.split("filename=")[1].replace(/"/g, "");
             }
 
-            const url = window.URL.createObjectURL(new Blob([response.data]));
+            const contentType = response.headers["content-type"] || "application/octet-stream";
+            const blob = new Blob([response.data], { type: contentType });
+            const url = window.URL.createObjectURL(blob);
             const link = document.createElement("a");
             link.href = url;
             link.setAttribute("download", filename);
             document.body.appendChild(link);
             link.click();
             link.remove();
+            window.URL.revokeObjectURL(url);
         } catch (error) {
             alert("Download failed");
         }
@@ -117,7 +122,7 @@ function Dashboard() {
         }
     };
 
-    if (!user) return null;
+    if (!user) return <div className="min-h-screen bg-gray-900 text-white flex items-center justify-center">Loading...</div>;
 
     return (
         <div className="min-h-screen bg-gray-900 text-white p-6">
